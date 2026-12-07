@@ -9,16 +9,22 @@
 실행: python ijari.py            # stdio
       python ijari.py http       # streamable-http, 0.0.0.0:8000/mcp (빌더 배포용)
 """
+import logging
 import math
 import os
 import statistics
 import sys
+import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from functools import lru_cache
 
 import httpx
 
 from mcp.server.mcpserver import MCPServer as Server  # mcp 2.x (requirements.txt에 고정)
+
+logging.getLogger("httpx").setLevel(logging.WARNING)  # 요청 URL의 serviceKey가 서버 로그에 찍히지 않게
 
 KAKAO = "https://dapi.kakao.com/v2/local"
 MOLIT = "https://apis.data.go.kr/1613000"
@@ -30,6 +36,7 @@ RENT_API = {  # 국토부 전월세 실거래가
     "원룸": "RTMSDataSvcSHRent/getRTMSDataSvcSHRent",  # 단독·다가구
 }
 MONTHS = 6
+PAGE = 1000  # 공공데이터 API 한 페이지 최대 건수
 MIN_COMPS = 5
 BAND = 0.10  # 중앙값 대비 ±10% 안이면 적정
 PYEONG = 3.3058
@@ -65,9 +72,11 @@ def judge(target_per_m2: float, comps_per_m2: list[float]) -> dict:
     }
 
 
-def pick_comps(rows: list[dict], dong: str, area: float) -> tuple[list[dict], str]:
-    """같은 동·비슷한 면적(±30%) 우선, 부족하면 시군구 전체로 넓힘."""
-    similar = [r for r in rows if r["area"] > 0 and abs(r["area"] - area) / area <= 0.3]
+def pick_comps(rows: list[dict], dong: str, area: float, wolse: bool) -> tuple[list[dict], str]:
+    """갱신 계약은 빼고(5% 상한이라 시세보다 낮음), 월세는 월세끼리·전세는 전세끼리 비교.
+    같은 동·비슷한 면적(±30%) 우선, 부족하면 시군구 전체로 넓힘."""
+    similar = [r for r in rows if not r["renew"] and (r["monthly"] > 0) == wolse
+               and r["area"] > 0 and abs(r["area"] - area) / area <= 0.3]
     same_dong = [r for r in similar if r["dong"] == dong]
     if len(same_dong) >= MIN_COMPS:
         return same_dong, f"{dong} 비슷한 면적"
@@ -87,12 +96,15 @@ def parse_rent_xml(text: str) -> list[dict]:
             "deposit": to_int(it.findtext("deposit")),
             "monthly": to_int(it.findtext("monthlyRent")),
             "area": float(area),
+            "renew": (it.findtext("contractType") or "").strip() == "갱신",
         })
     return rows
 
 
 def recent_months(n: int, base: str | None) -> list[str]:
-    y, m = (int(base[:4]), int(base[4:])) if base else (date.today().year, date.today().month)
+    """base(YYYYMM)부터 거꾸로 n개월. base가 없으면 지난달부터(이번 달은 신고가 거의 안 들어옴)."""
+    t = date.today()
+    y, m = (int(base[:4]), int(base[4:])) if base else ((t.year - 1, 12) if t.month == 1 else (t.year, t.month - 1))
     out = []
     for _ in range(n):
         out.append(f"{y}{m:02d}")
@@ -109,11 +121,22 @@ def km(x1, y1, x2, y2) -> float:
 
 # ---------- 외부 API ----------
 
+def get(url: str, params: dict, headers: dict | None = None) -> httpx.Response:
+    """일시 오류에 대비해 최대 3번 시도."""
+    for i in range(3):
+        try:
+            r = httpx.get(url, params=params, headers=headers, timeout=15)
+            r.raise_for_status()
+            return r
+        except httpx.HTTPError:
+            if i == 2:
+                raise
+            time.sleep(0.5)
+
+
 def kakao(path: str, **params) -> dict:
-    r = httpx.get(f"{KAKAO}/{path}", params=params, timeout=10,
-                  headers={"Authorization": f"KakaoAK {os.environ['KAKAO_REST_KEY']}"})
-    r.raise_for_status()
-    return r.json()
+    return get(f"{KAKAO}/{path}", params,
+               {"Authorization": f"KakaoAK {os.environ['KAKAO_REST_KEY']}"}).json()
 
 
 def geocode(query: str) -> dict | None:
@@ -121,7 +144,7 @@ def geocode(query: str) -> dict | None:
     if docs and docs[0].get("address"):
         a = docs[0]["address"]
         return {"x": a["x"], "y": a["y"], "b_code": a["b_code"], "dong": a["region_3depth_name"],
-                "주소": a["address_name"]}
+                "주소": docs[0]["address_name"]}  # 도로명으로 넣으면 도로명 그대로 돌려줌
     docs = kakao("search/keyword.json", query=query)["documents"]  # 회사명·역 이름도 허용
     return {"x": docs[0]["x"], "y": docs[0]["y"], "주소": docs[0]["address_name"]} if docs else None
 
@@ -136,23 +159,38 @@ def count_near(x, y, radius: int, category: str | None = None, query: str | None
             "가장가까운곳": f"{docs[0]['place_name']} {docs[0]['distance']}m" if docs else None}
 
 
-def rent_rows(lawd: str, house_type: str) -> list[dict]:
+# ponytail: 컨테이너가 떠 있는 동안 같은 지역·월은 다시 부르지 않음. 같은 입력이면 같은 결과가 나오게 하는 장치이기도 함
+@lru_cache(maxsize=512)
+def rent_month(lawd: str, house_type: str, ym: str) -> tuple[dict, ...]:
     rows = []
-    for ym in recent_months(MONTHS, os.environ.get("BASE_YM")):
-        r = httpx.get(f"{MOLIT}/{RENT_API[house_type]}", timeout=15, params={
+    for page in range(1, 11):  # 한 달 1000건 넘는 지역(강남 아파트 등)은 다음 페이지까지
+        got = parse_rent_xml(get(f"{MOLIT}/{RENT_API[house_type]}", {
             "serviceKey": os.environ["DATA_GO_KR_KEY"], "LAWD_CD": lawd, "DEAL_YMD": ym,
-            "pageNo": 1, "numOfRows": 1000})  # ponytail: 한 달 1000건 초과 지역은 페이지 반복 필요
-        r.raise_for_status()
-        rows += parse_rent_xml(r.text)
-    return rows
+            "pageNo": page, "numOfRows": PAGE}).text)
+        rows += got
+        if len(got) < PAGE:
+            break
+    return tuple(rows)
 
 
-def stores_near(x, y, radius: int) -> list[dict]:
-    r = httpx.get(f"{SBIZ}/storeListInRadius", timeout=15, params={
-        "serviceKey": os.environ["DATA_GO_KR_KEY"], "radius": radius, "cx": x, "cy": y,
-        "type": "json", "numOfRows": 1000, "pageNo": 1})
-    r.raise_for_status()
-    return r.json().get("body", {}).get("items", []) or []
+def rent_rows(lawd: str, house_type: str, months: list[str]) -> list[dict]:
+    with ThreadPoolExecutor(len(months)) as ex:
+        return [r for rows in ex.map(lambda ym: rent_month(lawd, house_type, ym), months) for r in rows]
+
+
+def stores_near(x, y, radius: int) -> tuple[list[dict], str]:
+    """반경 내 점포 전부와 데이터 기준 연월."""
+    items, ym = [], ""
+    for page in range(1, 11):  # 상권이 큰 곳은 300m 안에도 1000곳이 넘음
+        j = get(f"{SBIZ}/storeListInRadius", {
+            "serviceKey": os.environ["DATA_GO_KR_KEY"], "radius": radius, "cx": x, "cy": y,
+            "type": "json", "numOfRows": PAGE, "pageNo": page}).json()
+        ym = (j.get("header") or {}).get("stdrYm", ym)
+        got = (j.get("body") or {}).get("items") or []
+        items += got
+        if len(got) < PAGE:
+            break
+    return items, ym
 
 
 def check_inputs(deposit, monthly, area):
@@ -178,10 +216,13 @@ def check_home(address: str, deposit_manwon: float, monthly_manwon: float, area_
         if not loc or "b_code" not in loc:
             return {"error": "주소를 찾지 못했어요. 도로명이나 지번 주소로 다시 입력해 주세요."}
         rate = float(os.environ.get("CONVERSION_RATE", 0.05))
-        comps, scope = pick_comps(rent_rows(loc["b_code"][:5], house_type), loc["dong"], area_m2)
+        months = recent_months(MONTHS, os.environ.get("BASE_YM"))
+        wolse = monthly_manwon > 0
+        comps, scope = pick_comps(rent_rows(loc["b_code"][:5], house_type, months), loc["dong"], area_m2, wolse)
         price = judge(monthly_equiv(deposit_manwon, monthly_manwon, rate) / area_m2,
                       [monthly_equiv(c["deposit"], c["monthly"], rate) / c["area"] for c in comps])
-        price["비교범위"] = f"최근 {MONTHS}개월 {house_type} 전월세, {scope}"
+        price["비교범위"] = (f"{months[-1][:4]}.{months[-1][4:]}~{months[0][:4]}.{months[0][4:]} "
+                         f"{house_type} {'월세' if wolse else '전세'} 신규계약(갱신 제외), {scope}")
         x, y = loc["x"], loc["y"]
         life = {name: count_near(x, y, 500, category=code) for name, code in
                 [("지하철역", "SW8"), ("편의점", "CS2"), ("대형마트", "MT1"), ("병원", "HP8"), ("약국", "PM9")]}
@@ -192,7 +233,7 @@ def check_home(address: str, deposit_manwon: float, monthly_manwon: float, area_
             # ponytail: 직선거리. 대중교통 소요시간은 공개 API가 없어 생략
             result["직장까지_직선거리_km"] = km(x, y, w["x"], w["y"]) if w else "직장 위치를 찾지 못함"
         return result
-    except (httpx.HTTPError, RuntimeError, KeyError) as e:
+    except (httpx.HTTPError, RuntimeError, KeyError, ET.ParseError) as e:
         return {"error": f"데이터를 가져오지 못했어요. 잠시 후 다시 시도해 주세요. ({type(e).__name__})"}
 
 
@@ -208,10 +249,10 @@ def check_shop(address: str, deposit_manwon: float, monthly_manwon: float, area_
         if not loc:
             return {"error": "주소를 찾지 못했어요. 도로명이나 지번 주소로 다시 입력해 주세요."}
         x, y = loc["x"], loc["y"]
-        stores = stores_near(x, y, 300)
+        stores, ym = stores_near(x, y, 300)
         mid = {}
         for s in stores:
-            k = s.get("indsMclsNm") or "기타"
+            k = (s.get("indsMclsNm") or "기타").strip()
             mid[k] = mid.get(k, 0) + 1
         same = [s for s in stores if business in (s.get("indsSclsNm") or "") + (s.get("indsMclsNm") or "")]
         return {
@@ -219,13 +260,14 @@ def check_shop(address: str, deposit_manwon: float, monthly_manwon: float, area_
             "경쟁점포": {"반경300m_같은업종(상가정보)": len(same),
                        "반경300m_카카오맵검색": count_near(x, y, 300, query=business)},
             "상권구성": {"반경300m_전체점포": len(stores),
-                       "상위업종": sorted(mid.items(), key=lambda kv: -kv[1])[:5]},
+                       "상위업종": sorted(mid.items(), key=lambda kv: (-kv[1], kv[0]))[:5],
+                       "상가정보_기준연월": ym},
             "임대료": {"평당_월세(만원)": round(monthly_manwon / (area_m2 / PYEONG), 1),
                      # ponytail: 상가 임대료 적정성 판정은 부동산원 지역 통계 연동 후 추가
                      "판정": "상가는 공개 실거래 임대료가 없어 판정 없이 수치만 제공"},
             "안내": DISCLAIMER,
         }
-    except (httpx.HTTPError, RuntimeError, KeyError) as e:
+    except (httpx.HTTPError, RuntimeError, KeyError, ValueError) as e:
         return {"error": f"데이터를 가져오지 못했어요. 잠시 후 다시 시도해 주세요. ({type(e).__name__})"}
 
 
