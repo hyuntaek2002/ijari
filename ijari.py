@@ -19,8 +19,10 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from functools import lru_cache
+from typing import Annotated, Literal
 
 import httpx
+from pydantic import Field
 
 from mcp.server.mcpserver import MCPServer as Server  # mcp 2.x (requirements.txt에 고정)
 
@@ -201,16 +203,20 @@ def check_inputs(deposit, monthly, area):
 
 # ---------- MCP 도구 ----------
 
+Address = Annotated[str, Field(description="도로명 또는 지번 주소. 예: 서울 마포구 망원동 413-10")]
+Deposit = Annotated[float, Field(description="보증금, 만원 단위. 1000만 원이면 1000")]
+Monthly = Annotated[float, Field(description="월세, 만원 단위. 전세면 0")]
+Area = Annotated[float, Field(description="전용면적 ㎡. 평으로 들었으면 3.3058을 곱해서 넣는다")]
+
+
 @mcp.tool()
-def check_home(address: str, deposit_manwon: float, monthly_manwon: float, area_m2: float,
-               house_type: str = "원룸", workplace: str | None = None) -> dict:
-    """살 집 검증. 주변 전월세 실거래가와 비교해 가격을 판정하고 생활 입지를 분석한다.
-    house_type: 아파트 | 오피스텔 | 빌라 | 원룸. 금액 단위는 만원, 면적은 전용면적 ㎡.
-    workplace: 직장·학교 주소나 이름(선택)."""
+def check_home(address: Address, deposit_manwon: Deposit, monthly_manwon: Monthly, area_m2: Area,
+               house_type: Annotated[Literal["원룸", "빌라", "오피스텔", "아파트"], Field(
+                   description="원룸=단독·다가구 주택, 빌라=연립·다세대. 원룸형 오피스텔은 오피스텔")] = "원룸",
+               workplace: Annotated[str | None, Field(description="직장·학교 주소나 이름(선택)")] = None) -> dict:
+    """살 집(전세·월세) 검증. 주변 실거래가와 비교해 적정/비쌈/쌈을 판정하고 반경 500m 생활시설과 직장까지 거리를 알려 준다."""
     if err := check_inputs(deposit_manwon, monthly_manwon, area_m2):
         return err
-    if house_type not in RENT_API:
-        return {"error": f"house_type은 {', '.join(RENT_API)} 중 하나여야 해요."}
     try:
         loc = geocode(address)
         if not loc or "b_code" not in loc:
@@ -238,10 +244,9 @@ def check_home(address: str, deposit_manwon: float, monthly_manwon: float, area_
 
 
 @mcp.tool()
-def check_shop(address: str, deposit_manwon: float, monthly_manwon: float, area_m2: float,
-               business: str) -> dict:
-    """차릴 가게 검증. 같은 업종 경쟁 점포와 주변 상권 구성을 분석한다.
-    business: 업종 키워드(예: 카페, 치킨, 미용실). 금액 단위는 만원, 면적은 ㎡."""
+def check_shop(address: Address, deposit_manwon: Deposit, monthly_manwon: Monthly, area_m2: Area,
+               business: Annotated[str, Field(description="업종 한 단어. 예: 카페, 치킨, 미용실, 편의점")]) -> dict:
+    """차릴 가게(상가 임대) 검증. 반경 300m 같은 업종 경쟁 점포 수와 주변 상권 구성, 평당 월세를 알려 준다."""
     if err := check_inputs(deposit_manwon, monthly_manwon, area_m2):
         return err
     try:
