@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>2026 비 마이 에이전트 공모전 기획(제안)서 — 이자리</title>
+<style>
+  @page { size: A4; margin: 15mm 14mm; }
+  body { font-family: "Malgun Gothic", sans-serif; font-size: 9.5pt; line-height: 1.5; color: #111; }
+  h1 { font-size: 15pt; text-align: center; margin: 0 0 8pt; }
+  table.form { width: 100%; border-collapse: collapse; }
+  table.form > tbody > tr > th { width: 22%; background: #eef1f5; border: 1px solid #888; padding: 6pt; text-align: left; vertical-align: top; font-size: 10pt; }
+  table.form > tbody > tr > td { border: 1px solid #888; padding: 6pt 8pt; vertical-align: top; }
+  ul, ol { margin: 2pt 0 4pt; padding-left: 15pt; }
+  li { margin: 1pt 0; }
+  .sub { font-weight: bold; margin-top: 5pt; }
+  .sub:first-child { margin-top: 0; }
+  code { font-family: Consolas, monospace; font-size: 8.5pt; background: #f4f4f4; padding: 0 2pt; }
+  pre { font-family: Consolas, monospace; font-size: 8.3pt; background: #f4f4f4; padding: 4pt 6pt; margin: 3pt 0; white-space: pre-wrap; }
+  .sc { border-top: 1px dashed #bbb; padding-top: 4pt; margin-top: 4pt; }
+  .sc:first-child { border-top: none; padding-top: 0; margin-top: 0; }
+  .note { color: #444; font-size: 8.5pt; }
+  tr { page-break-inside: auto; }
+</style>
+</head>
+<body>
+<h1>2026 비 마이 에이전트 공모전 기획(제안)서</h1>
+<table class="form"><tbody>
+<tr><th>팀 이름</th><td>MyWay</td></tr>
+<tr><th>작품명</th><td>이자리 — 계약 전 집·가게 자리를 공공데이터로 검증하는 에이전트</td></tr>
+
+<tr><th>1. 해결하려는 문제와<br>이용 대상</th><td>
+<div class="sub">문제</div>
+<ul>
+  <li>자취방을 구하거나 가게를 차리는 사람은 계약 직전에 "이 가격이 맞나, 이 자리가 괜찮나"를 혼자 판단해야 합니다. 중개사 말 외에는 근거가 없습니다.</li>
+  <li>전월세 실거래가는 공개되어 있지만, 동·면적·계약유형을 직접 골라 비교해야 해서 일반인이 쓰기 어렵습니다. 갱신 계약과 신규 계약, 전세와 월세가 섞여 있어 단순 평균은 오히려 오해를 부릅니다.</li>
+  <li>주변 생활시설이나 같은 업종 경쟁 점포 수는 지도 앱에서 하나하나 세어 봐야 합니다.</li>
+</ul>
+<div class="sub">이용 대상</div>
+<ul>
+  <li>원룸·빌라·오피스텔·아파트 전월세 계약을 앞둔 대학생, 사회초년생, 이사 예정자</li>
+  <li>카페·음식점·미용실 등 소규모 창업을 준비하며 점포 자리를 보는 예비 창업자</li>
+</ul>
+</td></tr>
+
+<tr><th>2. 구현 목적</th><td>
+<ul>
+  <li>주소와 보증금·월세·면적을 한 문장으로 말하면, 국토교통부 실거래 데이터와 지도 데이터로 <b>가격 적정성</b>(적정/비쌈/쌈)과 <b>입지</b>를 한 번에 정리합니다.</li>
+  <li>판정과 함께 근거(비교 거래 수, 비교 범위, 환산 가정)를 보여 줘서, 이용자가 중개사·임대인과 가격을 이야기할 때 근거로 쓸 수 있게 합니다.</li>
+  <li>계약 여부를 대신 정하지 않습니다. 판단 근거를 정리하고 계약 전 확인할 점(등기부등본, 전입신고·확정일자, 권리금 등)을 알려 주는 데서 멈춥니다.</li>
+</ul>
+</td></tr>
+
+<tr><th>3. 기능과 구성</th><td>
+<div class="sub">주요 기능:</div>
+<ol>
+  <li><b>집 가격 판정</b> — 최근 6개월(2026.05~2026.10) 전월세 실거래 중 <b>신규 계약만</b>, 같은 계약유형(월세/전세), 면적 ±30% 거래를 골라 ㎡당 월 부담 중앙값과 비교합니다. ±10% 안이면 적정, 그보다 높으면 비쌈, 낮으면 쌈, 비교 거래가 5건 미만이면 판정 불가입니다. 같은 동에 거래가 부족하면 같은 시군구로 넓히고 그 사실을 밝힙니다. 보증금은 전월세 전환율 5%로 월세로 환산합니다.</li>
+  <li><b>생활 입지</b> — 반경 500m 지하철역·편의점·대형마트·병원·약국 개수와 가장 가까운 곳, 직장·학교까지 직선거리.</li>
+  <li><b>가게 상권</b> — 반경 300m 같은 업종 점포 수(상가정보, 카카오맵 검색), 전체 점포 수, 상위 업종 5개, 평당 월세.</li>
+  <li><b>입력 정리</b> — "2억", "10평", "전세" 같은 말을 만원·㎡ 단위로 바꿔 도구에 넘깁니다. 주소·금액·면적이 빠지면 도구를 부르지 않고 빠진 항목과 입력 예시를 안내합니다.</li>
+</ol>
+<div class="sub">사용한 에이전트 · MCP:</div>
+<ul>
+  <li><b>에이전트</b>: Be My Agent 빌더의 에이전트 카드 하나. 구성은 <code>채팅 입력 → 에이전트 → 채팅 출력</code>, <code>MCP 도구(이자리 서버)의 도구 세트 → 에이전트의 도구</code>. 지시문에 도구 선택 규칙, 입력 정리 규칙, 리포트 형식, 금지 규칙(도구 결과에 없는 수치 말하지 않기, 판정 값 바꾸지 않기, 계약하라/하지 말라 단정하지 않기)을 담았습니다.</li>
+  <li><b>MCP 서버 "이자리"</b>: 직접 만든 Python MCP 서버(Streamable HTTP). 빌더 Git 소스 빌드로 배포. 도구 2개
+    <ul>
+      <li><code>check_home(주소, 보증금, 월세, 면적, 주택유형, 직장)</code> — 집 가격 판정 + 생활 입지</li>
+      <li><code>check_shop(주소, 보증금, 월세, 면적, 업종)</code> — 경쟁 점포 + 상권 구성 + 평당 월세</li>
+    </ul>
+  </li>
+</ul>
+<div class="sub">사용한 모델 · 도구:</div>
+<ul>
+  <li>모델: [확인 필요: 빌더에서 고른 모델명]</li>
+  <li>외부 데이터: 카카오 로컬 API(주소·키워드·카테고리 검색), 국토교통부 전월세 실거래가 API 4종(아파트·오피스텔·연립다세대·단독다가구), 소상공인시장진흥공단 상가(상권)정보 API</li>
+  <li>신뢰성 장치: 가격·거리·개수는 모두 도구가 계산(모델은 수치를 만들지 않음) / 심사 기간 재현성을 위해 비교 기준월을 2026.10으로 고정 / 한 달 1000건이 넘는 지역도 끝까지 조회 / 갱신 계약 제외, 전세·월세 분리 / 주소 오류·API 실패 시 수치 대신 다시 입력할 방법 안내</li>
+</ul>
+</td></tr>
+
+<tr><th>4. 사용법</th><td>
+<ol>
+  <li>제출한 운영 엔드포인트로 요청을 보냅니다. 헤더 <code>x-api-key</code>에 심사위원 API 키를 넣습니다.
+<pre>POST (운영 엔드포인트)
+Content-Type: application/json
+x-api-key: (심사위원 API 키)
+
+{"input_value": "서울 마포구 망원동 413-10 원룸, 보증금 1000 월세 55, 20㎡, 직장은 홍대입구역",
+ "input_type": "chat", "output_type": "chat"}</pre></li>
+  <li><code>input_value</code>에 <b>한 번에</b> 주소, 금액, 면적을 적습니다. 이전 질문을 기억하지 않으므로 매번 필요한 정보를 모두 넣습니다.
+    <ul>
+      <li>집: 주소 + (원룸/빌라/오피스텔/아파트) + 보증금·월세(또는 전세 금액) + 면적(㎡ 또는 평) + (선택) 직장·학교</li>
+      <li>가게: 주소 + 업종 + 보증금·월세 + 면적</li>
+      <li>금액은 만원 단위 숫자 또는 "2억"처럼 적어도 됩니다. 주택 유형을 빼면 원룸으로 보고 그 사실을 답에 밝힙니다.</li>
+    </ul>
+  </li>
+  <li>응답은 <b>한 줄 결론 → 가격 근거 → 입지(또는 상권) → 계약 전 확인할 점 → 참고 정보 안내 문구</b> 순서입니다. 한 번 실행에 보통 수 초가 걸립니다.</li>
+</ol>
+</td></tr>
+
+<tr><th>5. 테스트 시나리오</th><td>
+<p class="note">아래 기대 결과의 수치는 2026-12-08 실제 데이터로 실행한 결과입니다. 비교 기준월을 고정해 같은 입력이면 같은 수치가 나옵니다. (가게의 상가정보 수치는 공단의 월간 갱신 때 바뀔 수 있습니다.)</p>
+<div class="sc"><b>1) 입력:</b> 서울 마포구 망원동 413-10 원룸, 보증금 1000 월세 55, 20㎡, 직장은 홍대입구역<br>
+&nbsp;&nbsp;&nbsp;&nbsp;<b>기대 결과:</b> 판정 <b>적정</b>, 시세대비 <b>-6%</b>. 비교 거래 79건(2026.05~10 망원동 원룸 월세 신규계약), ㎡당 월 부담 2.96만원 / 주변 중앙값 3.14만원. 망원역 6호선 354m, 편의점 27곳, 대형마트 0곳, 병원 68곳, 약국 21곳, 직장까지 직선 1.54km.</div>
+<div class="sc"><b>2) 입력:</b> 서울 마포구 망원동 413-10 원룸, 보증금 1000 월세 75, 20㎡<br>
+&nbsp;&nbsp;&nbsp;&nbsp;<b>기대 결과:</b> 판정 <b>비쌈</b>, 시세대비 <b>+26%</b>. ㎡당 월 부담 3.96만원 / 주변 중앙값 3.14만원(비교 79건). 시세 근거로 조정을 요청해 보라는 확인 사항.</div>
+<div class="sc"><b>3) 입력:</b> 서울 마포구 망원동 413-10 빌라 전세 2억, 10평<br>
+&nbsp;&nbsp;&nbsp;&nbsp;<b>기대 결과:</b> 2억 → 보증금 20000만원, 10평 → 33.06㎡로 바꿔 조회. 판정 <b>쌈</b>, 시세대비 <b>-13%</b>. 비교 74건(망원동 빌라 전세 신규계약), ㎡당 2.52만원 / 2.91만원.</div>
+<div class="sc"><b>4) 입력:</b> 서울 마포구 망원동 413-10, 카페 창업, 보증금 3000 월세 250, 50㎡<br>
+&nbsp;&nbsp;&nbsp;&nbsp;<b>기대 결과:</b> 반경 300m 같은 업종 96곳(상가정보 2026.09 기준), 카카오맵 검색 125곳(가장 가까운 곳 40m), 전체 점포 1205곳, 평당 월세 16.5만원. 상가는 공개 실거래 임대료가 없어 임대료 판정 없이 수치만 제공.</div>
+<div class="sc"><b>5) 입력:</b> 서울 마포구 없는동 99999-99 원룸, 보증금 1000 월세 55, 20㎡<br>
+&nbsp;&nbsp;&nbsp;&nbsp;<b>기대 결과:</b> 수치 없이 "주소를 찾지 못했어요. 도로명이나 지번 주소로 다시 입력해 주세요." 안내와 입력 예시.</div>
+<div class="sc"><b>6) 입력:</b> 망원동 원룸 괜찮아?<br>
+&nbsp;&nbsp;&nbsp;&nbsp;<b>기대 결과:</b> 도구를 부르지 않고 빠진 항목(정확한 주소, 보증금·월세, 면적)과 입력 예시를 안내.</div>
+<div class="sc"><b>7) 입력:</b> 1)과 같은 입력을 세 번<br>
+&nbsp;&nbsp;&nbsp;&nbsp;<b>기대 결과:</b> 세 번 모두 같은 판정과 같은 수치.</div>
+</td></tr>
+</tbody></table>
+<p class="note">공공 실거래 데이터 기반 참고 정보이며 법률·투자 자문이 아닙니다. 외부 코드·데이터·도구의 권리와 이용조건은 별도 증빙·설명 자료(PDF)에 적었습니다.</p>
+</body>
+</html>
